@@ -33,6 +33,8 @@ class SecurityController extends AbstractController
                 $user = $securityManager->userLogin($_POST);
 
             if ($user && password_verify($_POST['password'], $user['password'])) {
+                // New session id on login (prevents session fixation).
+                session_regenerate_id(true);
                 $_SESSION['islogin'] = true;
                 $_SESSION['email'] = $user['email'];
                 $_SESSION['user_id'] = $user['id'];
@@ -111,10 +113,11 @@ class SecurityController extends AbstractController
                 return json_encode(['errorsForgot' => $errors]);
             }
 
-                $securityManager = new SecurityManager();
-                $securityManager->userResetPassword($_POST);
-                return json_encode(['status_forgot' => 'success',
-                'message_success' => 'Mot de passe changé avec succès']);
+            // Disabled: it changed the password of any email address without proving ownership
+            // (account takeover). A safe reset needs an emailed one-time link.
+            return json_encode(['errorsForgot' => [
+                'emailF' => 'Réinitialisation indisponible : contactez l\'administrateur du site.',
+            ]]);
         }
     }
 }

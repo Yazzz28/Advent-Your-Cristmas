@@ -5,6 +5,7 @@
 			<h1 class='uk-text-center'>Inscription</h1>
 			<div class="line"></div>
 			<form class='user-form' id="signin" method="post">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
 				<div class="uk-margin">
 
 					<input class="uk-input" name="firstname" type="text" placeholder="Prénom" id="errorFirstname">

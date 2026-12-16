@@ -10,6 +10,7 @@
 
     <h2>Enregistrer votre contenu pour la date de votre choix</h2>
     <form action="" method="POST" class="form-dashboard">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
 
         <div class="input-form-dashboard">
             <label for="generer">Voulez-vous générer votre contenu aléatoirement ?</label>
