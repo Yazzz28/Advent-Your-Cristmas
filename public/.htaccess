@@ -1,3 +1,18 @@
+# --- Force HTTPS + security headers (o2switch: cPanel's "Force HTTPS" is not applied) ---
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
+<IfModule mod_headers.c>
+    Header always set Strict-Transport-Security "max-age=31536000"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>
+# --- end ---
+
 # This will prevent generating "Not Found" error in browser
 # Then we will manually do the rest to produce page for user
 <IfModule mod_rewrite.c>
