@@ -1,8 +1,8 @@
 name: Security updates
 
-# Every day: composer audit. If a package has a known vulnerability, update it (within the
-# composer.json constraints), check the project still works, then commit the new composer.lock
-# to main. The server's pull-based CD then deploys it. Nothing happens when there is no advisory.
+# Every day: composer audit. If a package has a known vulnerability, update it (first within the
+# composer.json constraints, then to a new major version if that is the only fix), check the project
+# still works, then commit composer.json/composer.lock to main. The server's pull-based CD then deploys it. Nothing happens when there is no advisory.
 # Manual run with "verify_only": runs the checks without updating or committing anything.
 on:
   schedule:
@@ -65,11 +65,28 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # one argument per package
           composer update $PACKAGES --with-all-dependencies --no-interaction --no-progress --no-scripts
-          if git diff --quiet composer.lock; then
-            echo "::error::No update available within the composer.json constraints: a manual upgrade is needed."
-            exit 1
+          if composer audit --locked --abandoned=ignore > /dev/null; then
+            exit 0
           fi
-          # Fails if an advisory is still there (fix only in a version the constraints do not allow).
+          # Still vulnerable: the fix is only in a new major version. Move each direct dependency
+          # still affected to its latest compatible major (Symfony stays on its LTS line through
+          # extra.symfony.require); the checks below decide whether the result is committed.
+          composer audit --locked --abandoned=ignore --format=json > "$RUNNER_TEMP/audit2.json" || true
+          still=$(php -r '$a = json_decode(file_get_contents($argv[1]), true); echo implode(" ", array_keys($a["advisories"] ?? []));' "$RUNNER_TEMP/audit2.json")
+          for package in $still; do
+            if ! php -r '$j = json_decode(file_get_contents("composer.json"), true); exit(isset($j["require"][$argv[1]]) || isset($j["require-dev"][$argv[1]]) ? 0 : 1);' "$package"; then
+              echo "::error::$package is an indirect dependency with no fix within the constraints: a manual upgrade is needed."
+              exit 1
+            fi
+            dev=$(php -r '$j = json_decode(file_get_contents("composer.json"), true); echo isset($j["require-dev"][$argv[1]]) ? "--dev" : "";' "$package")
+            # shellcheck disable=SC2086 # empty or --dev
+            composer require $dev "$package:*" --with-all-dependencies --no-interaction --no-progress --no-scripts
+            version=$(composer show "$package" --locked --format=json | php -r '$v = json_decode(stream_get_contents(STDIN), true)["versions"][0]; echo preg_replace("/^v/", "", $v);')
+            # shellcheck disable=SC2086
+            composer require $dev "$package:^$(echo "$version" | cut -d. -f1-2)" --no-update --no-interaction
+          done
+          composer update --lock --no-interaction --no-progress --no-scripts
+          # Fails if an advisory is still there.
           composer audit --locked --abandoned=ignore
 
       - name: Check the project
@@ -86,7 +103,7 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add composer.lock
+          git add composer.json composer.lock
           git add symfony.lock 2>/dev/null || true
           git commit -m "fix(security): composer update $PACKAGES" \
             -m "Automatic update (Security updates workflow): composer audit reported a vulnerability."
