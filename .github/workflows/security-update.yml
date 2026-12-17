@@ -1,0 +1,98 @@
+name: Security updates
+
+# Every day: composer audit. If a package has a known vulnerability, update it (within the
+# composer.json constraints), check the project still works, then commit the new composer.lock
+# to main. The server's pull-based CD then deploys it. Nothing happens when there is no advisory.
+# Manual run with "verify_only": runs the checks without updating or committing anything.
+on:
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        description: 'Only run the checks (no update, no commit)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: security-update
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql
+          coverage: none
+          tools: composer:v2
+
+      - name: Audit
+        id: audit
+        run: |
+          set +e
+          composer audit --locked --abandoned=ignore --format=json > "$RUNNER_TEMP/audit.json"
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "No advisory."
+            exit 0
+          fi
+          if [ "$status" -ne 1 ]; then
+            cat "$RUNNER_TEMP/audit.json"
+            exit "$status"
+          fi
+          packages=$(php -r '$a = json_decode(file_get_contents($argv[1]), true); echo implode(" ", array_keys($a["advisories"] ?? []));' "$RUNNER_TEMP/audit.json")
+          echo "Vulnerable packages: $packages"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.verify_only }}" != "true" ]; then
+            echo "vulnerable=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update the vulnerable packages
+        if: steps.audit.outputs.vulnerable == 'true'
+        env:
+          PACKAGES: ${{ steps.audit.outputs.packages }}
+        run: |
+          # shellcheck disable=SC2086 # one argument per package
+          composer update $PACKAGES --with-all-dependencies --no-interaction --no-progress --no-scripts
+          if git diff --quiet composer.lock; then
+            echo "::error::No update available within the composer.json constraints: a manual upgrade is needed."
+            exit 1
+          fi
+          # Fails if an advisory is still there (fix only in a version the constraints do not allow).
+          composer audit --locked --abandoned=ignore
+
+      - name: Check the project
+        if: steps.audit.outputs.vulnerable == 'true' || inputs.verify_only
+        run: |
+          composer install --no-interaction --no-progress
+          find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -n1 php -l > /dev/null
+          php -r 'require "vendor/autoload.php"; new Twig\Environment(new Twig\Loader\ArrayLoader(["t" => "{{ x }}"])); echo "Twig OK\n";'
+
+      - name: Commit to main
+        if: steps.audit.outputs.vulnerable == 'true'
+        env:
+          PACKAGES: ${{ steps.audit.outputs.packages }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add composer.lock
+          git add symfony.lock 2>/dev/null || true
+          git commit -m "fix(security): composer update $PACKAGES" \
+            -m "Automatic update (Security updates workflow): composer audit reported a vulnerability."
+          if ! git push origin HEAD:main; then
+            # Protected branch: leave the fix on a branch to merge by hand.
+            git push --force origin HEAD:refs/heads/security/auto-update
+            echo "::error::main could not be updated: the fix is on branch security/auto-update, open a PR to merge it."
+            exit 1
+          fi
